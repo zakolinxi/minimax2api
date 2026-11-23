@@ -27,8 +27,12 @@ const (
 	// point is to stay ahead of an expiry rather than react to a 401, so a
 	// rotation never takes capacity out of the pool.
 	autoLoginLead = 72 * time.Hour
-	// autoLoginRetryGap keeps a bad password from becoming a request loop.
+	// autoLoginRetryGap is the wait after the first failed login. Consecutive
+	// failures double it, up to autoLoginRetryMax, so a pool full of bad
+	// passwords cannot keep the browser bridge busy forever.
 	autoLoginRetryGap = 30 * time.Minute
+	// autoLoginRetryMax caps the doubling at eight hours.
+	autoLoginRetryMax = 8 * time.Hour
 	// autoLoginInterval is how often the pool is checked for due accounts.
 	autoLoginInterval = 10 * time.Minute
 	// autoLoginStartDelay lets the process finish starting (and the check-in
@@ -106,7 +110,7 @@ func autoLoginDue(account *store.Account, now time.Time) bool {
 	if strings.TrimSpace(account.Email) == "" || account.Password == "" {
 		return false
 	}
-	if !account.LastLoginAt.IsZero() && now.Sub(account.LastLoginAt) < autoLoginRetryGap {
+	if !account.LastLoginAt.IsZero() && now.Sub(account.LastLoginAt) < autoLoginRetryDelay(account.LoginFailCount) {
 		return false
 	}
 	if account.Status == store.StatusInvalid {
@@ -117,6 +121,26 @@ func autoLoginDue(account *store.Account, now time.Time) bool {
 		return false
 	}
 	return now.Add(autoLoginLead).After(info.ExpiresAt)
+}
+
+// autoLoginRetryDelay doubles the wait after each consecutive failed login,
+// starting at autoLoginRetryGap and capped at autoLoginRetryMax. A successful
+// login resets LoginFailCount, so an operator who fixes a password does not
+// inherit the old backoff. The cap keeps the sweep bounded even for an account
+// whose credential will never work.
+func autoLoginRetryDelay(failures int) time.Duration {
+	if failures <= 1 {
+		return autoLoginRetryGap
+	}
+	shift := failures - 1
+	if shift > 4 {
+		shift = 4
+	}
+	delay := autoLoginRetryGap << shift
+	if delay > autoLoginRetryMax {
+		return autoLoginRetryMax
+	}
+	return delay
 }
 
 // relogin signs in once and stores the token it produces.
@@ -137,11 +161,22 @@ func (a *API) relogin(ctx context.Context, account *store.Account) error {
 		a.store.SaveAccountState(account.ID, func(target *store.Account) {
 			target.LastLoginAt = time.Now()
 			target.LastLoginError = truncate(err.Error(), 200)
+			target.LoginFailCount++
 		})
 	}
 
 	token, err := a.bridgeAutoLogin(ctx, account)
 	if err != nil {
+		recordFailure(err)
+		return err
+	}
+
+	// The bridge clears the profile before an automated login, but a browser
+	// that restored a session (or a failed clear) can still hand back the
+	// previous account's token. The account's existing token records the
+	// agent-site subject; a changed subject means this token belongs to
+	// someone else, even when the upstream did not echo an email.
+	if err := sameTokenSubject(account.Token, token); err != nil {
 		recordFailure(err)
 		return err
 	}
@@ -188,15 +223,26 @@ func (a *API) relogin(ctx context.Context, account *store.Account) error {
 		target.LastError = ""
 		target.LastLoginAt = time.Now()
 		target.LastLoginError = ""
+		target.LoginFailCount = 0
 	}); err != nil {
 		return err
 	}
 
 	// The account has a token it can use, but not yet an agent id it can drive:
 	// fill that in now rather than waiting for the next scheduled probe, which
-	// would leave it failing until then.
-	if identityChanged {
+	// would leave it failing until then. prepareAccount is best-effort and has
+	// no return value, so check the result: an account without an agent is not
+	// routable, and leaving it as a silently "active" entry hides that.
+	needsPrepare := identityChanged || strings.TrimSpace(account.AgentID) == ""
+	if needsPrepare {
 		a.prepareAccount(ctx, account.ID)
+		if current, ok := a.store.AccountByID(account.ID); ok && strings.TrimSpace(current.AgentID) == "" {
+			a.store.SaveAccountState(account.ID, func(target *store.Account) {
+				if strings.TrimSpace(target.LastError) == "" {
+					target.LastError = "重登成功，但新身份的 agent 初始化失败，账号暂不可调度"
+				}
+			})
+		}
 	}
 
 	a.goSyncQuotaDetached(account.ID)
@@ -225,6 +271,29 @@ func sameLoginIdentity(account *store.Account, info *minimax.UserInfo) bool {
 		return true
 	}
 	return digitsOf(got) == digitsOf(want) && digitsOf(want) != ""
+}
+
+// sameTokenSubject rejects a re-login that produced a token for a different
+// agent-site identity. The JWT's user.id is stable for an account even when the
+// upstream migrates realUserID, and it is the value a shared browser profile
+// would leak from the previous account.
+//
+// A token without the nested claim (an older hand-pasted token, or a non-JWT
+// credential) is left alone: there is nothing to compare, and refusing it would
+// break accounts that were imported before the claim was parsed.
+func sameTokenSubject(previous, next string) error {
+	oldInfo, oldErr := minimax.ParseToken(previous)
+	if oldErr != nil || oldInfo.Subject == "" {
+		return nil
+	}
+	newInfo, newErr := minimax.ParseToken(next)
+	if newErr != nil || newInfo.Subject == "" {
+		return nil
+	}
+	if oldInfo.Subject != newInfo.Subject {
+		return errors.New("重登得到的是另一个账号（令牌主体不一致），已拒绝替换令牌")
+	}
+	return nil
 }
 
 // digitsOf keeps only the digits of a phone number, so "+1 415-555-0123" and

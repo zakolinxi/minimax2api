@@ -42,7 +42,7 @@
 
 import http from "node:http";
 import net from "node:net";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -836,9 +836,38 @@ async function runAutoLogin(session) {
 // and submits. A Playwright-launched context goes through the same flow and is
 // accepted, so automated sign-ins run here while manual windows keep the plain
 // Chrome path below.
-const PLAYWRIGHT_MODULE =
-  (process.env.BRIDGE_PLAYWRIGHT_MODULE || "").trim() ||
-  "/opt/venice2api/node_modules/playwright-core";
+// Playwright is only needed for automated logins: the account site's bot
+// sensor rejects the raw-CDP password flow. The deployment may install it in
+// the repo, globally, or point BRIDGE_PLAYWRIGHT_MODULE at it; the hardcoded
+// /opt path is the venice2api layout this bridge was first deployed beside.
+const PLAYWRIGHT_CANDIDATES = (() => {
+  const candidates = [];
+  const add = (value) => {
+    const trimmed = String(value || "").trim();
+    if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  add(process.env.BRIDGE_PLAYWRIGHT_MODULE);
+  add("playwright-core");
+  add("playwright");
+  for (const root of String(process.env.NODE_PATH || "").split(path.delimiter)) {
+    add(root && path.join(root, "playwright-core"));
+    add(root && path.join(root, "playwright"));
+  }
+  try {
+    const globalRoot = execSync("npm root -g", {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    }).trim();
+    add(globalRoot && path.join(globalRoot, "playwright-core"));
+    add(globalRoot && path.join(globalRoot, "playwright"));
+  } catch {
+    /* npm is optional; a repo-local or env-provided install still works */
+  }
+  add("/opt/venice2api/node_modules/playwright-core");
+  return candidates;
+})();
 
 let playwrightChromium;
 
@@ -846,18 +875,23 @@ const localRequire = createRequire(import.meta.url);
 
 async function loadPlaywright() {
   if (playwrightChromium !== undefined) return playwrightChromium;
-  try {
-    const mod = localRequire(PLAYWRIGHT_MODULE);
-    playwrightChromium = mod.chromium || (mod.default && mod.default.chromium) || null;
-  } catch {
-    playwrightChromium = null;
+  for (const candidate of PLAYWRIGHT_CANDIDATES) {
+    try {
+      const mod = localRequire(candidate);
+      playwrightChromium = mod.chromium || (mod.default && mod.default.chromium) || null;
+      if (playwrightChromium) return playwrightChromium;
+    } catch {
+      /* try the next candidate */
+    }
   }
+  playwrightChromium = null;
   return playwrightChromium;
 }
 
-// Fills the unified login form. Email and password are used when a mailbox is
-// not wired in; otherwise the emailed one-time code is preferred because it
-// never burns a risk-control strike on a stale password.
+// Fills the unified login form. A configured password is used first: the
+// email-code route calls sms/send, which is captcha-gated and currently always
+// answers 1200063. The code route stays only as a fallback for an account that
+// has no password on file and a mailbox wired in.
 async function playwrightDriveLogin(page, session) {
   const credentials = session.credentials || {};
   const email = (credentials.email || "").trim();
@@ -872,11 +906,31 @@ async function playwrightDriveLogin(page, session) {
     }
   };
 
+  // The profile is shared by every login and may still be signed in as a
+  // different account. Drop the cookies and the agent site's stored token
+  // before the form is touched, otherwise the session remembered from the
+  // previous account is handed back as this login's result (the backend then
+  // rejects it as an identity mismatch and the next account never gets in).
+  try {
+    await page.context().clearCookies();
+  } catch {
+    /* the login will fail rather than hand back a stale session */
+  }
   await page.goto(target, { waitUntil: "domcontentloaded", timeout: 60000 });
+  try {
+    await page.evaluate(() => localStorage.clear());
+  } catch {
+    /* the page may have navigated; a stale token is ignored below anyway */
+  }
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForTimeout(3500);
 
-  let token = await readToken();
-  if (token) return token;
+  // An automated login must never adopt a token that was already in the
+  // profile: it belongs to whoever was signed in before, not to the account
+  // this login is for. Clearing cookies/localStorage above should remove it,
+  // but if that failed (or the site restored a session from another store),
+  // go through the form instead of handing the caller the wrong account.
+  let token = null;
 
   const opened = await page.evaluate(() => {
     const button = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => {
@@ -907,7 +961,13 @@ async function playwrightDriveLogin(page, session) {
   await page.waitForSelector('input[type="password"]', { timeout: 25000 });
 
   const codeButton = page.locator('button:has-text("Use email verification code")').first();
-  const useCode = Boolean(MAILBOX_DB) && (await codeButton.count()) > 0;
+  // The email-code route calls /v1/api/user/login/sms/send, which is gated by
+  // reCAPTCHA Enterprise and currently always answers 1200063
+  // ("verification failed"), so the code field never opens. Password login goes
+  // through /oauth2/login and works with the same browser profile; prefer it
+  // whenever a password is on file and keep the code route only as fallback.
+  const useCode = !password && Boolean(MAILBOX_DB) && (await codeButton.count()) > 0;
+  console.log(`[bridge] ${session.id} playwright login method=${useCode ? "email-code" : "password"}`);
 
   if (useCode) {
     const since = Math.floor(Date.now() / 1000) - 300;
@@ -1255,6 +1315,9 @@ async function handleLogin(req, res) {
         });
       return;
     }
+    console.warn(
+      "[bridge] playwright-core not found; automated login will fall back to the raw-CDP driver, which the account site may reject. Install playwright-core or set BRIDGE_PLAYWRIGHT_MODULE.",
+    );
   }
 
   let debugPort;

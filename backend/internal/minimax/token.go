@@ -10,7 +10,17 @@ import (
 
 // TokenInfo is what can be learned about an account from its token alone.
 type TokenInfo struct {
-	UserID    string
+	// UserID is the first identity-looking claim in the JWT (user_id, sub,
+	// ...). It is only a label: the signed endpoints need the different
+	// realUserID from /v1/api/user/info, and the JWT's user.id is not that
+	// value.
+	UserID string
+	// Subject is the agent site's user id (JWT user.id). It is separate from
+	// UserID: the token carries this id under a nested `user` object, while the
+	// signed endpoints want a different realUserID. Subject is stable for an
+	// account, so a re-login can use it to reject a token lifted from another
+	// account on the shared browser profile.
+	Subject   string
 	Email     string
 	Phone     string
 	ExpiresAt time.Time
@@ -74,6 +84,12 @@ func ParseToken(token string) (TokenInfo, error) {
 		UserID: firstClaim(claims, "user_id", "userId", "uid", "sub", "realUserID", "real_user_id"),
 		Email:  firstClaim(claims, "email", "mail", "email_address"),
 		Phone:  firstClaim(claims, "phone", "mobile", "phone_number", "phoneNumber"),
+	}
+	// The agent site puts its stable identity one level down, under user.id.
+	// Reading it here is what lets relogin tell "the same account with a
+	// migrated realUserID" from "the previous account's token".
+	if user, ok := claims["user"].(map[string]any); ok {
+		info.Subject = firstClaim(user, "id", "user_id", "userId")
 	}
 	if raw, ok := claims["exp"].(float64); ok && raw > 0 {
 		info.ExpiresAt = time.Unix(int64(raw), 0)

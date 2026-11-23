@@ -250,6 +250,23 @@ func TestParseTokenExtractsIdentity(t *testing.T) {
 	}
 }
 
+// The agent site's token carries its stable identity under user.id, separate
+// from the realUserID the signed endpoints want. Re-login compares this value
+// to reject a token produced by another account on the shared profile.
+func TestParseTokenExtractsNestedUserSubject(t *testing.T) {
+	token := jwtWithPayload(t, `{"exp":1780470413,"user":{"id":"564969523382153222","name":"yaw9x"}}`)
+	info, err := ParseToken(token)
+	if err != nil {
+		t.Fatalf("ParseToken: %v", err)
+	}
+	if info.Subject != "564969523382153222" {
+		t.Fatalf("subject = %q, want the nested user.id", info.Subject)
+	}
+	if info.UserID != "" {
+		t.Fatalf("user id = %q, want empty when only user.id is present", info.UserID)
+	}
+}
+
 // A +86 number means the account lives on the mainland deployment, which is the
 // only signal available without asking the upstream.
 func TestParseTokenInfersMainlandFromPhone(t *testing.T) {

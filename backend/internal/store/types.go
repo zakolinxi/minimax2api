@@ -185,6 +185,12 @@ type Account struct {
 	// reason the last attempt failed; empty after a success.
 	LastLoginAt    time.Time `json:"lastLoginAt,omitempty"`
 	LastLoginError string    `json:"lastLoginError,omitempty"`
+	// LoginFailCount counts consecutive automatic re-login failures. It is
+	// separate from FailCount, which the pool uses for request failures, so a
+	// request cooldown cannot stretch the login retry interval (or vice versa).
+	// It resets on a successful login and is persisted so a restart does not
+	// lose the backoff.
+	LoginFailCount int `json:"loginFailCount,omitempty"`
 	// AgentID pins the account to a specific agent; empty means use the global
 	// default.
 	AgentID string `json:"agentID"`

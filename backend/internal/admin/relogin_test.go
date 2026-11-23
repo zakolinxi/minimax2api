@@ -90,6 +90,7 @@ func TestReloginSignsInAndStoresTheVerifiedToken(t *testing.T) {
 		target.AutoLogin = true
 		target.AgentID = "123"
 		target.Status = store.StatusInvalid
+		target.LoginFailCount = 3
 	})
 	account, _ = st.AccountByID(account.ID)
 
@@ -115,6 +116,9 @@ func TestReloginSignsInAndStoresTheVerifiedToken(t *testing.T) {
 	}
 	if stored.LastLoginAt.IsZero() {
 		t.Errorf("lastLoginAt was not recorded")
+	}
+	if stored.LoginFailCount != 0 {
+		t.Errorf("loginFailCount = %d, want reset after success", stored.LoginFailCount)
 	}
 }
 
@@ -154,6 +158,9 @@ func TestReloginRecordsAFailureWithoutTouchingTheToken(t *testing.T) {
 	if stored.LastLoginAt.IsZero() {
 		t.Errorf("a failed attempt must still be recorded, or the loop retries in a spin")
 	}
+	if stored.LoginFailCount != 1 {
+		t.Errorf("loginFailCount = %d, want 1", stored.LoginFailCount)
+	}
 }
 
 func TestAutoLoginDue(t *testing.T) {
@@ -185,6 +192,31 @@ func TestAutoLoginDue(t *testing.T) {
 			a.Status = store.StatusInvalid
 			a.LastLoginAt = now.Add(-time.Minute)
 		}, false},
+		{"first failure waits 30m", func(a *store.Account) {
+			a.Status = store.StatusInvalid
+			a.LastLoginAt = now.Add(-31 * time.Minute)
+			a.LoginFailCount = 1
+		}, true},
+		{"second failure waits an hour", func(a *store.Account) {
+			a.Status = store.StatusInvalid
+			a.LastLoginAt = now.Add(-45 * time.Minute)
+			a.LoginFailCount = 2
+		}, false},
+		{"second failure after an hour", func(a *store.Account) {
+			a.Status = store.StatusInvalid
+			a.LastLoginAt = now.Add(-61 * time.Minute)
+			a.LoginFailCount = 2
+		}, true},
+		{"third failure waits two hours", func(a *store.Account) {
+			a.Status = store.StatusInvalid
+			a.LastLoginAt = now.Add(-90 * time.Minute)
+			a.LoginFailCount = 3
+		}, false},
+		{"third failure after two hours", func(a *store.Account) {
+			a.Status = store.StatusInvalid
+			a.LastLoginAt = now.Add(-121 * time.Minute)
+			a.LoginFailCount = 3
+		}, true},
 		{"token without an expiry", func(a *store.Account) { a.Token = "not-a-jwt" }, false},
 	}
 	for _, tc := range cases {
@@ -193,6 +225,178 @@ func TestAutoLoginDue(t *testing.T) {
 		if got := autoLoginDue(account, now); got != tc.want {
 			t.Errorf("%s: autoLoginDue = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestAutoLoginRetryDelay(t *testing.T) {
+	cases := []struct {
+		failures int
+		want     time.Duration
+	}{
+		{0, 30 * time.Minute},
+		{1, 30 * time.Minute},
+		{2, time.Hour},
+		{3, 2 * time.Hour},
+		{4, 4 * time.Hour},
+		{5, 8 * time.Hour},
+		{100, 8 * time.Hour},
+	}
+	for _, tc := range cases {
+		if got := autoLoginRetryDelay(tc.failures); got != tc.want {
+			t.Errorf("autoLoginRetryDelay(%d) = %s, want %s", tc.failures, got, tc.want)
+		}
+	}
+}
+
+func subjectToken(t *testing.T, subject string) string {
+	t.Helper()
+	return unsignedToken(t, map[string]any{
+		"exp":  time.Now().Add(30 * 24 * time.Hour).Unix(),
+		"user": map[string]any{"id": subject, "name": "tester"},
+	})
+}
+
+func TestSameTokenSubject(t *testing.T) {
+	oldToken := subjectToken(t, "subject-a")
+	if err := sameTokenSubject(oldToken, subjectToken(t, "subject-a")); err != nil {
+		t.Errorf("the same subject was rejected: %v", err)
+	}
+	if err := sameTokenSubject(oldToken, subjectToken(t, "subject-b")); err == nil {
+		t.Error("a different subject was accepted")
+	}
+	if err := sameTokenSubject("", subjectToken(t, "subject-b")); err != nil {
+		t.Errorf("an account without an old subject must not be blocked: %v", err)
+	}
+	if err := sameTokenSubject(oldToken, "not-a-jwt"); err != nil {
+		t.Errorf("a new token without a parseable subject must not be blocked: %v", err)
+	}
+}
+
+// The upstream often leaves email blank in /v1/api/user/info, so the email
+// guard cannot see a token lifted from another account. The JWT user.id is the
+// stable identity that catches that case.
+func TestReloginRejectsATokenForAnotherAgentSubject(t *testing.T) {
+	oldToken := subjectToken(t, "subject-a")
+	newToken := subjectToken(t, "subject-b")
+	api, st := newReloginHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_, _ = io.WriteString(w, `{"sessionId":"bridge-4"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/login/bridge-4":
+			_, _ = io.WriteString(w, `{"status":"ok","token":"`+newToken+`"}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{"cancelled":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}, "login@example.com")
+
+	account := addAccount(t, st, map[string]any{"user_id": "9", "phone": "+14155550123"}, store.RegionGlobal)
+	_, _ = st.UpdateAccount(account.ID, func(target *store.Account) {
+		target.Token = oldToken
+		target.Email = "login@example.com"
+		target.Password = "test-password"
+		target.AutoLogin = true
+	})
+	account, _ = st.AccountByID(account.ID)
+
+	if err := api.relogin(context.Background(), account); err == nil {
+		t.Fatal("relogin accepted a token with a different user.id")
+	}
+	stored, _ := st.AccountByID(account.ID)
+	if stored.Token != oldToken {
+		t.Error("a token with a different subject replaced the old token")
+	}
+	if !strings.Contains(stored.LastLoginError, "令牌主体不一致") {
+		t.Errorf("lastLoginError = %q, want the subject mismatch", stored.LastLoginError)
+	}
+	if stored.LoginFailCount != 1 {
+		t.Errorf("loginFailCount = %d, want 1", stored.LoginFailCount)
+	}
+}
+
+func TestReloginAcceptsTheSameSubjectAcrossRealUserIDMigration(t *testing.T) {
+	oldToken := subjectToken(t, "subject-a")
+	newToken := subjectToken(t, "subject-a")
+	api, st := newReloginHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_, _ = io.WriteString(w, `{"sessionId":"bridge-5"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/login/bridge-5":
+			_, _ = io.WriteString(w, `{"status":"ok","token":"`+newToken+`"}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{"cancelled":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}, "login@example.com")
+
+	account := addAccount(t, st, map[string]any{"user_id": "9", "phone": "+14155550123"}, store.RegionGlobal)
+	_, _ = st.UpdateAccount(account.ID, func(target *store.Account) {
+		target.Token = oldToken
+		target.UserID = "9"
+		target.Email = "login@example.com"
+		target.Password = "test-password"
+		target.AutoLogin = true
+		target.LoginFailCount = 3
+	})
+	account, _ = st.AccountByID(account.ID)
+
+	if err := api.relogin(context.Background(), account); err != nil {
+		t.Fatalf("relogin: %v", err)
+	}
+	stored, _ := st.AccountByID(account.ID)
+	if stored.Token != newToken {
+		t.Error("the new token was not stored")
+	}
+	if stored.UserID != "557000000000000001" {
+		t.Errorf("userId = %q, want the upstream realUserID", stored.UserID)
+	}
+	if stored.LoginFailCount != 0 {
+		t.Errorf("loginFailCount = %d, want reset after success", stored.LoginFailCount)
+	}
+}
+
+func TestReloginNotesAnAgentThatWasNotPrepared(t *testing.T) {
+	oldToken := subjectToken(t, "subject-a")
+	newToken := subjectToken(t, "subject-a")
+	api, st := newReloginHarness(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/login":
+			_, _ = io.WriteString(w, `{"sessionId":"bridge-6"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/login/bridge-6":
+			_, _ = io.WriteString(w, `{"status":"ok","token":"`+newToken+`"}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{"cancelled":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}, "login@example.com")
+
+	account := addAccount(t, st, map[string]any{"user_id": "9", "phone": "+14155550123"}, store.RegionGlobal)
+	_, _ = st.UpdateAccount(account.ID, func(target *store.Account) {
+		target.Token = oldToken
+		target.UserID = "9"
+		target.Email = "login@example.com"
+		target.Password = "test-password"
+		target.AutoLogin = true
+		target.AgentID = "old-agent"
+		target.Status = store.StatusInvalid
+	})
+	account, _ = st.AccountByID(account.ID)
+
+	if err := api.relogin(context.Background(), account); err != nil {
+		t.Fatalf("relogin: %v", err)
+	}
+	stored, _ := st.AccountByID(account.ID)
+	if stored.Status != store.StatusActive {
+		t.Errorf("status = %q, want active; the token is usable", stored.Status)
+	}
+	if stored.AgentID != "" {
+		t.Errorf("agentID = %q, want it cleared before the failed discovery", stored.AgentID)
+	}
+	if !strings.Contains(stored.LastError, "agent") {
+		t.Errorf("lastError = %q, want a visible reason for the unroutable account", stored.LastError)
 	}
 }
 

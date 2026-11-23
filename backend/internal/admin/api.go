@@ -933,14 +933,23 @@ func (a *API) updateAccount(w http.ResponseWriter, r *http.Request) {
 			account.Name = strings.TrimSpace(payload.Name)
 		}
 		if email := strings.TrimSpace(payload.Email); email != "" {
+			if email != account.Email {
+				account.LoginFailCount = 0
+			}
 			account.Email = email
 		}
 		// A password is a secret the console never receives back, so an empty
 		// field means "unchanged" rather than "erase it".
 		if payload.Password != "" {
+			if payload.Password != account.Password {
+				account.LoginFailCount = 0
+			}
 			account.Password = payload.Password
 		}
 		if payload.AutoLogin != nil {
+			if *payload.AutoLogin && !account.AutoLogin {
+				account.LoginFailCount = 0
+			}
 			account.AutoLogin = *payload.AutoLogin
 		}
 		if token := strings.TrimSpace(payload.Token); token != "" && token != account.Token {
