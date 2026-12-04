@@ -125,7 +125,7 @@ def main():
     status, payload = call(base, "/admin/api/models", token=token)
     check("GET /admin/models returns 200", status == 200)
     model_ids = {item["id"] for item in payload.get("items", [])}
-    for expected in ("minimax-agent", "minimax-m3.1-flash", "minimax-m3",
+    for expected in ("minimax-agent", "minimax-m4", "minimax-m3.1-flash", "minimax-m3",
                      "minimax-image"):
         check(f"catalogue contains {expected}", expected in model_ids)
 

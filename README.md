@@ -54,7 +54,7 @@
 
 **签到与积分**
 
-- 后台按天自动给账号签到，结果直接落在号池列表的「签到」「积分」两列。**默认关闭**，需在「系统设置 → 签到」启用；刷新积分时同步回来的套餐名决定「订阅」列，也决定 H3 / H3-Max 能不能调度到该账号
+- 后台按天自动给账号签到，结果直接落在号池列表的「签到」「积分」两列。**默认关闭**，需在「系统设置 → 签到」启用；刷新积分时同步回来的套餐名决定「订阅」列，也决定 H3 / H3-Max / M4 能不能调度到该账号
 - 国内站与国际站账号均支持签到
 - 零积分账号在请求中自动跳过（带新鲜期，过期后重新参与调度）。这是 **opt-in**，默认关
 - 支持单账号「立即签到」/「刷新积分」与一键全部签到
@@ -263,8 +263,10 @@ curl http://127.0.0.1:8080/v1/messages \
 | 模型 ID | 类型 | 说明 |
 | --- | --- | --- |
 | `minimax-agent` | chat | 通用 Agent，自动规划并调用工具（默认） |
+| `minimax-m4` | chat | 新一代旗舰，原生多模态（图/视频输入），上下文 **1M**；强制思考、默认 `max` 档；**仅限 M Plan 订阅账号** |
 | `minimax-m3.1-flash` | chat | 最新旗舰 Flash，强制思考；上下文 **512K / 1M** |
 | `minimax-m3` | chat | 上一代旗舰，思考可开关；上下文 450K |
+| `mcode-m4` | chat | **MiniMax Code 通道**（OAuth bearer + Anthropic Messages），M4，1M 上下文 |
 | `mcode-m3.1-flash` | chat | **MiniMax Code 通道**（OAuth bearer + Anthropic Messages），M3.1 Flash，512K / 1M |
 | `mcode-m3` | chat | **MiniMax Code 通道**，M3，思考可开关 |
 | `minimax-image` | image | 图像生成 |
@@ -272,9 +274,11 @@ curl http://127.0.0.1:8080/v1/messages \
 | `minimax-h3-max` | video | H3 Max，约 20 秒完成（唯一能同步返回的），**仅限订阅账号（Token Plan）**，**480P / 768P** |
 | `minimax-hailuo-2-3` | video | Hailuo 2.3，成本更低，输出无声视频 |
 
+> **M4 为订阅专享（2026-12 上线）。** 网页通道的 `minimax-m4` 与 H3 一样带订阅标记：网关只把它调度到有有效订阅（M Plan，原 Token Plan）的账号，没有订阅账号时直接 503。M4 的 `mcode-m4` 条目**不**单独打订阅标记——Code 通道本来就按账号类型筛选，而且订阅读数来自网页账号的 Token Plan 字段，mcode 账号不携带该字段。
+>
 > **H3 / H3-Max 已改为订阅专享（2026-10）。** 网关只把这两个模型调度到有有效 Token Plan 的账号；免费账号调用会被上游扣掉一轮再拒绝，所以号池在租账号之前就过滤掉它们。没有任何订阅账号时直接返回 **503**，不会去试免费号。号池页的「订阅」列显示 Token Plan 档位与到期时间（`token_plan_tier` / `token_plan_expires_at`），到期日已过的账号标「已过期」且不再算订阅；没同步过余额的账号显示「未同步」。这条判定和筛选、调度共用同一份读数，由「刷新积分」及后台轮询从上游同步。
 >
-> 订阅模型使用套餐额度，因此这两个模型不受「零积分跳过」开关影响——该开关只读积分余额，而订阅消耗的不是它。
+> 订阅模型使用套餐额度，因此这些模型不受「零积分跳过」开关影响——该开关只读积分余额，而订阅消耗的不是它。
 
 **每个模型 ID 都能在 `/v1/chat/completions` 上用**，因为 OpenAI 的 `/v1/models` schema 里没有任何字段能表达「这是图像模型」——客户端会把列表里的每个 id 都当成对话模型填进下拉框。所以本网关的原则是：**列出来的就能用**。
 
@@ -286,7 +290,7 @@ curl http://127.0.0.1:8080/v1/messages \
 
 > chat 类模型的 ID **最终打的都是同一个上游 Agent**，但条目现在会真的把上游模型名发出去（消息体里的 `model` 对象，`provider_id` + `model_id`）。上游模型选择器的形状取自客户端 bundle，不再是猜的；「系统设置 → 上游 → `model` 字段模板」仍然优先，配了就按模板发。
 >
-> 清单以上游 `/minimax-cloud/api/v1/config` 为准。M3.1-Flash 转正后 M2.7 / M2.7-highspeed 已从该接口消失，内置条目同步删除；**存量安装里残留的旧条目也会在启动时清掉**（有用量记录的同样清理——审计日志仍保留每次调用所用的模型与 token，不会丢历史）。
+> 清单以上游 `/minimax-cloud/api/v1/config` 为准。M3.1-Flash 转正后 M2.7 / M2.7-highspeed 已从该接口消失，内置条目同步删除；**存量安装里残留的旧条目也会在启动时清掉**（有用量记录的同样清理——审计日志仍保留每次调用所用的模型与 token，不会丢历史）。M4 于 2026-12 上线，内置条目已同步补入；存量安装在启动时自动补齐，已关掉的条目不会被重新打开。
 
 ### 会话与记忆
 
@@ -308,9 +312,9 @@ curl http://127.0.0.1:8080/v1/chat/completions \
        "messages":[{"role":"user","content":"你好"}]}'
 ```
 
-- `thinking`（boolean）：`true` 开、`false` 关。`minimax-m3` 可开关；`minimax-m3.1-flash` 上游强制开启，传 `false` 也仍然会思考。不传则用上游默认。
-- `reasoning_effort`（string）：上游 `thinking.effort`，`minimax-m3.1-flash` 接受 `default` / `low` / `medium` / `high` / `xhigh` / `max`。大小写不敏感；不在列表里的值会落回该模型的默认档（`default`）而不是报错。不传则不发这个字段，用上游默认。
-- `context_window`（number）：`minimax-m3.1-flash` 支持 `512000` / `1000000`，其它值**就近取整**而不是报错（1M 更费额度）；`minimax-m3` 只有 400000，传别的值会落回它。不传用模型默认。
+- `thinking`（boolean）：`true` 开、`false` 关。`minimax-m3` 可开关；`minimax-m4` 与 `minimax-m3.1-flash` 上游强制开启，传 `false` 也仍然会思考。不传则用上游默认。
+- `reasoning_effort`（string）：上游 `thinking.effort`，`minimax-m3.1-flash` 接受 `default` / `low` / `medium` / `high` / `xhigh` / `max`；`minimax-m4` 只有 `low` / `medium` / `high` / `xhigh` / `max` 五档，默认 `max`。大小写不敏感；不在列表里的值会落回该模型的默认档（M4 落回 `max`）而不是报错。不传则不发这个字段，用上游默认。
+- `context_window`（number）：`minimax-m3.1-flash` 支持 `512000` / `1000000`，其它值**就近取整**而不是报错（1M 更费额度）；`minimax-m4` 只有 1M 一档，传任何值都发 `1000000`；`minimax-m3` 只有 400000，传别的值会落回它。不传用模型默认。
 - `/v1/messages` 用 Anthropic 自己的写法：`"thinking":{"type":"enabled"}`，映射到同一个 `variant`。
 
 ### 视频生成

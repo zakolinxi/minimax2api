@@ -429,9 +429,10 @@ type ModelConfig struct {
 	ThinkingMode string `json:"thinkingMode,omitempty"`
 	Type         string `json:"type"`
 	// SubscriptionOnly marks a model the upstream only serves to accounts with
-	// a paid plan — the H3 pair since October 2026. Routing filters the pool to
-	// subscribed accounts before trying one, because a free account is charged
-	// for the turn and then refused.
+	// a paid plan — the H3 pair since October 2026, and M4 since its December
+	// 2026 launch. Routing filters the pool to subscribed accounts before
+	// trying one, because a free account is charged for the turn and then
+	// refused.
 	SubscriptionOnly bool   `json:"subscriptionOnly,omitempty"`
 	Enabled          bool   `json:"enabled"`
 	Builtin          bool   `json:"builtin"`
@@ -467,10 +468,11 @@ type State struct {
 // object's `variant` (see thinkingVariant in the gateway).
 //
 // The ids below are the ones that endpoint currently lists
-// (`MiniMax-M3.1-Flash`, `MiniMax-M3`). It is authoritative in both directions:
-// when M3.1-Flash went from preview to general availability in October 2026,
-// M2.7 and M2.7-highspeed disappeared from it, and the catalogue follows rather
-// than keeping dead labels. Installs that froze the old list are handled by
+// (`MiniMax-M4`, `MiniMax-M3.1-Flash`, `MiniMax-M3`). It is authoritative in
+// both directions: when M3.1-Flash went from preview to general availability in
+// October 2026, M2.7 and M2.7-highspeed disappeared from it, and the catalogue
+// follows rather than keeping dead labels. The same rule added M4 when it
+// launched in December 2026. Installs that froze the old list are handled by
 // retiredBuiltinModels. The global model-field template can still override or
 // extend any of this; see buildMessageBody.
 //
@@ -484,6 +486,26 @@ func BuiltinModels() []*ModelConfig {
 		{
 			ID: "minimax-agent", Name: "MiniMax Agent", Upstream: "agent", Type: ModelTypeChat,
 			Enabled: true, Builtin: true, Description: "通用 Agent，自动规划并调用工具",
+		},
+		{
+			// The 2.74T-parameter flagship, launched 2026-12-03 with a 1M
+			// context and native image/video input.
+			//
+			// One window only, so ContextWindows is left empty: there is no
+			// choice for the gateway to snap a caller's number to, and a
+			// request for anything smaller still travels as the 1M the model
+			// actually has. Thinking is forced on — the published effort
+			// ladder starts at `low` rather than at an off state, and the
+			// upstream default is already `max` — so `thinking:false` is
+			// answered with the only variant there is instead of a value the
+			// upstream would reject.
+			ID: "minimax-m4", Name: "MiniMax M4", Upstream: "chat",
+			UpstreamModel: "MiniMax-M4", Type: ModelTypeChat,
+			Enabled: true, Builtin: true, SubscriptionOnly: true,
+			ContextLimit: 1000000, ThinkingMode: "forced_on",
+			EffortOptions: []string{"low", "medium", "high", "xhigh", "max"},
+			DefaultEffort: "max",
+			Description:   "新一代旗舰，原生多模态（图/视频输入），上下文 1M；强制思考，默认 max 档；仅限 M Plan 订阅账号",
 		},
 		{
 			ID: "minimax-m3.1-flash", Name: "MiniMax M3.1 Flash", Upstream: "chat",
@@ -508,6 +530,20 @@ func BuiltinModels() []*ModelConfig {
 			// to guess.
 			ContextLimit: 400000, ThinkingMode: "switchable",
 			Description: "上一代旗舰，思考可开关（`thinking`）",
+		},
+		{
+			// M4 on the Code lane. Not marked SubscriptionOnly like the web
+			// entry: the lane is already a MiniMax Code account by definition
+			// (`Upstream` decides the credential type before any plan check
+			// runs), and the plan flag reads the web account's Token Plan,
+			// which an mcode account does not carry.
+			ID: "mcode-m4", Name: "MiniMax Code M4", Upstream: UpstreamMCode,
+			UpstreamModel: "MiniMax-M4", Type: ModelTypeChat,
+			Enabled: true, Builtin: true,
+			ContextLimit: 1000000, ThinkingMode: "forced_on",
+			EffortOptions: []string{"low", "medium", "high", "xhigh", "max"},
+			DefaultEffort: "max",
+			Description:   "MiniMax Code 订阅额度（Anthropic Messages），M4 旗舰，1M 上下文，默认 max 思考档",
 		},
 		{
 			// The MiniMax Code lane. Same product, different protocol: an OAuth

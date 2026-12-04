@@ -841,6 +841,7 @@ func TestBuiltinVideoRangesDifferByResolutionOnly(t *testing.T) {
 func TestBuiltinModelsCoverTheUpstreamSelector(t *testing.T) {
 	want := map[string]string{
 		"minimax-agent":      "",
+		"minimax-m4":         "MiniMax-M4",
 		"minimax-m3.1-flash": "MiniMax-M3.1-Flash",
 		"minimax-m3":         "MiniMax-M3",
 	}
@@ -856,6 +857,63 @@ func TestBuiltinModelsCoverTheUpstreamSelector(t *testing.T) {
 	}
 	for id := range want {
 		t.Errorf("the catalogue has no entry for %q", id)
+	}
+}
+
+// M4 is the newest entry and the only chat model that is plan-only, so the
+// facts routing depends on are pinned here.
+//
+// The plan flag filters the pool before an account is charged; a missing flag
+// would spend a free account's turn on a request the upstream then refuses. The
+// upstream id is what the model object actually selects on — an entry carrying
+// M4's label with someone else's id answers the wrong model at M4's price. And
+// the single context window is stated once (ContextLimit) rather than as a
+// one-element ContextWindows, which would advertise a choice that does not
+// exist.
+func TestBuiltinM4IsPlanOnlyOnBothLanes(t *testing.T) {
+	models := make(map[string]*ModelConfig, len(BuiltinModels()))
+	for _, model := range BuiltinModels() {
+		models[model.ID] = model
+	}
+
+	web := models["minimax-m4"]
+	if web == nil {
+		t.Fatal("M4 is missing from the web catalogue")
+	}
+	if !web.SubscriptionOnly {
+		t.Error("web M4 is plan-only upstream; without the flag a free account is charged and then refused")
+	}
+	if web.UpstreamModel != "MiniMax-M4" {
+		t.Errorf("web M4 upstream = %q, want MiniMax-M4", web.UpstreamModel)
+	}
+	if web.ContextLimit != 1000000 {
+		t.Errorf("M4 context = %d, want 1000000", web.ContextLimit)
+	}
+	if len(web.ContextWindows) != 0 {
+		t.Errorf("M4 offers one window; ContextWindows = %v invents a choice", web.ContextWindows)
+	}
+	if web.ThinkingMode != "forced_on" {
+		t.Errorf("M4 thinking mode = %q, want forced_on", web.ThinkingMode)
+	}
+	if web.DefaultEffort != "max" {
+		t.Errorf("M4 default effort = %q, want max", web.DefaultEffort)
+	}
+	if len(web.EffortOptions) != 5 {
+		t.Errorf("M4 effort options = %v, want the published five", web.EffortOptions)
+	}
+
+	// The Code lane carries the same model id on the other protocol. It is not
+	// marked plan-only: the lane already selects on account kind, and the plan
+	// flag reads a web credential's Token Plan, which an mcode account has not.
+	code := models["mcode-m4"]
+	if code == nil {
+		t.Fatal("M4 is missing from the Code lane")
+	}
+	if code.Upstream != UpstreamMCode || code.UpstreamModel != "MiniMax-M4" {
+		t.Errorf("mcode M4 = %q/%q, want mcode/MiniMax-M4", code.Upstream, code.UpstreamModel)
+	}
+	if code.SubscriptionOnly {
+		t.Error("mcode M4 carries a plan flag the lane does not read and mcode accounts cannot satisfy")
 	}
 }
 
