@@ -91,6 +91,7 @@ import {
   type AccountRegion,
   type AccountRegionInput,
   type AccountSummary,
+  type BrowserLoginSite,
   type MCodeCatalogModel,
   type MCodeDeviceView,
   type MCodeLocalResult,
@@ -219,6 +220,7 @@ export function AccountsPage() {
   const [concurrencyValue, setConcurrencyValue] = useState(2);
 
   const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserSite, setBrowserSite] = useState<BrowserLoginSite>("agent");
   const [browserRegion, setBrowserRegion] = useState<AccountRegion>("global");
   const [browserProxy, setBrowserProxy] = useState("");
   const [browserBusy, setBrowserBusy] = useState(false);
@@ -594,6 +596,14 @@ export function AccountsPage() {
     [t],
   );
 
+  const browserSiteOptions = useMemo(
+    () => [
+      { value: "agent", label: t("accounts.browserLoginSiteAgent") },
+      { value: "code", label: t("accounts.browserLoginSiteCode") },
+    ],
+    [t],
+  );
+
   const kindOptions = useMemo(
     () => [
       { value: "", label: t("accounts.allTypes") },
@@ -726,6 +736,7 @@ export function AccountsPage() {
   function closeBrowserDialog(): void {
     clearBrowserSession(true);
     setBrowserOpen(false);
+    setBrowserSite("agent");
     setBrowserRegion("global");
     setBrowserProxy("");
   }
@@ -751,6 +762,7 @@ export function AccountsPage() {
   function finishBrowserSuccess(): void {
     clearBrowserSession(false);
     setBrowserOpen(false);
+    setBrowserSite("agent");
     setBrowserRegion("global");
     setBrowserProxy("");
     toast.success(t("accounts.browserLoginSuccess"));
@@ -793,7 +805,7 @@ export function AccountsPage() {
   async function startBrowserLogin(): Promise<void> {
     setBrowserBusy(true);
     try {
-      const result = await browserLoginStart(browserRegion, browserProxy);
+      const result = await browserLoginStart(browserRegion, browserProxy, browserSite);
       if (!browserMountedRef.current) {
         // The page went away between the click and the response; close the
         // window nobody is waiting on.
@@ -1796,6 +1808,17 @@ export function AccountsPage() {
             <DialogDescription>{t("accounts.browserLoginDescription")}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
+            <div className="space-y-2">
+              <Label htmlFor="browser-login-site">{t("accounts.browserLoginSite")}</Label>
+              <Select
+                ariaLabel={t("accounts.browserLoginSite")}
+                disabled={browserBusy}
+                value={browserSite}
+                onChange={(value) => setBrowserSite(value as BrowserLoginSite)}
+                options={browserSiteOptions}
+              />
+              <p className="text-[11px] leading-5 text-muted-foreground">{t("accounts.browserLoginSiteHelp")}</p>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="browser-login-region">{t("accounts.region")}</Label>
               <Select

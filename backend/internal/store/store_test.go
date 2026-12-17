@@ -842,6 +842,7 @@ func TestBuiltinModelsCoverTheUpstreamSelector(t *testing.T) {
 	want := map[string]string{
 		"minimax-agent":      "",
 		"minimax-m4":         "MiniMax-M4",
+		"deepseek-flash":     "DeepSeek-Flash",
 		"minimax-m3.1-flash": "MiniMax-M3.1-Flash",
 		"minimax-m3":         "MiniMax-M3",
 	}
@@ -914,6 +915,40 @@ func TestBuiltinM4IsPlanOnlyOnBothLanes(t *testing.T) {
 	}
 	if code.SubscriptionOnly {
 		t.Error("mcode M4 carries a plan flag the lane does not read and mcode accounts cannot satisfy")
+	}
+}
+
+// DeepSeek-Flash is the other non-agent chat entry in `/config`. Its facts are
+// what the catalogue reports (400K default with a 1M option, forced thinking,
+// default effort `default`), and unlike M4 it carries no plan gate.
+func TestBuiltinDeepSeekFlashMatchesCatalogue(t *testing.T) {
+	var model *ModelConfig
+	for _, candidate := range BuiltinModels() {
+		if candidate.ID == "deepseek-flash" {
+			model = candidate
+			break
+		}
+	}
+	if model == nil {
+		t.Fatal("deepseek-flash is missing from the web catalogue")
+	}
+	if model.Upstream != "chat" || model.UpstreamModel != "DeepSeek-Flash" {
+		t.Errorf("deepseek-flash upstream = %q/%q, want chat/DeepSeek-Flash", model.Upstream, model.UpstreamModel)
+	}
+	if model.SubscriptionOnly {
+		t.Error("DeepSeek-Flash is not plan-only in the catalogue; the gate would hide it from free accounts")
+	}
+	if model.ContextLimit != 400000 {
+		t.Errorf("DeepSeek-Flash context = %d, want 400000", model.ContextLimit)
+	}
+	if got := strings.Join(intStrings(model.ContextWindows), "/"); got != "400000/1000000" {
+		t.Errorf("DeepSeek-Flash windows = %s, want 400000/1000000", got)
+	}
+	if model.ThinkingMode != "forced_on" {
+		t.Errorf("DeepSeek-Flash thinking = %q, want forced_on", model.ThinkingMode)
+	}
+	if model.DefaultEffort != "default" || len(model.EffortOptions) != 6 {
+		t.Errorf("DeepSeek-Flash effort = %q/%v, want default with six options", model.DefaultEffort, model.EffortOptions)
 	}
 }
 

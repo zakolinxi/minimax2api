@@ -366,20 +366,29 @@ export type BrowserLoginResult = {
 };
 
 /**
+ * Which web site the managed browser opens. Both sign in through the same
+ * account OAuth client and yield the same `_token`; only the entry page differs.
+ */
+export type BrowserLoginSite = "agent" | "code";
+
+/**
  * Opens an upstream sign-in page in a managed browser and returns a session id
  * to poll. The window outlives this request, so the id is the only handle on it.
  *
  * `proxy` is an optional outbound proxy for the browser (e.g. the international
  * site is geo-fenced), forwarded verbatim to the local CDP bridge. Omitted or
- * blank means a direct connection. The response echoes it back for redisplay.
+ * blank means a direct connection. `site` defaults to the Agent web app; `code`
+ * opens code.minimax.io / code.minimax.cn instead. The response echoes both
+ * selectors back for redisplay.
  */
 export function browserLoginStart(
   region: AccountRegion,
   proxy?: string,
-): Promise<{ sessionId: string; target: string; region: string; proxy?: string }> {
+  site: BrowserLoginSite = "agent",
+): Promise<{ sessionId: string; target: string; region: string; site: BrowserLoginSite; proxy?: string }> {
   return apiRequest("/admin/api/browser-login", {
     method: "POST",
-    body: { region, ...(proxy ? { proxy } : {}) },
+    body: { region, site, ...(proxy ? { proxy } : {}) },
   });
 }
 

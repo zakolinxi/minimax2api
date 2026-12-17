@@ -311,9 +311,9 @@ func digitsOf(value string) string {
 // bridgeAutoLogin runs one automated login through the local browser bridge and
 // returns the token the agent site stored.
 func (a *API) bridgeAutoLogin(ctx context.Context, account *store.Account) (string, error) {
-	target := browserLoginTargets[account.Region]
+	target, _ := browserLoginTarget(browserSiteAgent, account.Region)
 	if target == "" {
-		target = browserLoginTargets[store.RegionGlobal]
+		target, _ = browserLoginTarget(browserSiteAgent, store.RegionGlobal)
 	}
 	payload := map[string]any{
 		"target":   target,

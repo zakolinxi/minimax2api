@@ -171,8 +171,11 @@ cn:eyJhbGciOiJIUzI1NiIs...
 不想手动抓 JWT 时，可以让服务端这台机器上的真实 Chrome 帮你登：
 
 1. 管理台 → **号池管理** → 添加账号 → 「**浏览器登录**」
-2. 服务端机器上会弹出一个真实 Chrome 窗口，人工登录 MiniMax
-3. 登录完成后自动抓取 `localStorage._token` 并加入号池（region 按手机号区号自动判定）
+2. 选择 **登录站点** 与区域：Agent 网页（`agent.minimax.io` / `agent.minimaxi.com`，默认）或 Code 网页（`code.minimax.io` / `code.minimax.cn`）
+3. 服务端机器上会弹出一个真实 Chrome 窗口，人工登录 MiniMax
+4. 登录完成后自动抓取 `_token` 并加入号池（region 按手机号区号自动判定）
+
+> 两个站点共用同一账号体系与 `_token`，入库后都是普通 `token` 类型账号。Agent 网页由前端把令牌写进 `localStorage._token`；Code 网页的入口是 `/auth/login` → 账号站 `/oauth2/authorize` → `/unified-login` → `/auth/callback`，回调在服务端换取令牌后写入 `_token` cookie，前端启动时再复制到 localStorage。桥会优先读 `localStorage._token`，读不到时回退读 `_token` cookie，所以两种站点都能自动识别登录完成。
 
 前置条件：**运行本服务的机器**上有 Chrome、Node 22+，且浏览器登录桥已启动：
 
@@ -210,6 +213,8 @@ web 端令牌（JWT）里的 `exp` 一到，所有调用都会 401，而且**过
 ### MiniMax Code 账号（OAuth 设备码）
 
 除了 web 端 JWT，号池还能放 **MiniMax Code 桌面端**的账号。它和 web 账号是两条互不相通的通道：web 账号用 `token` + `x-signature`/`yy` 调 `/minimax-cloud` 和 `/matrix`；Code 账号用 OAuth bearer 调 `/mavis/api/v1/llm/v1/messages`（Anthropic Messages 协议），**不需要签名头**。调度按账号类型分池，两种账号不会串用。
+
+> 注意区分：**`code.minimax.io` 网页版**走的是普通 web JWT（`/auth/login` 的 OAuth 授权码流程，同 `agent-minimax` 客户端），用「浏览器登录 → 登录站点：MiniMax Code 网页」入库即可，属于 `token` 类型账号；下面这套 OAuth 设备码属于**桌面端**，对应 `mcode-*` 模型通道。
 
 三种入场方式（都要管理台登录）：
 
@@ -264,6 +269,7 @@ curl http://127.0.0.1:8080/v1/messages \
 | --- | --- | --- |
 | `minimax-agent` | chat | 通用 Agent，自动规划并调用工具（默认） |
 | `minimax-m4` | chat | 新一代旗舰，原生多模态（图/视频输入），上下文 **1M**；强制思考、默认 `max` 档；**仅限 M Plan 订阅账号** |
+| `deepseek-flash` | chat | DeepSeek-Flash-1214，强制思考；上下文 **400K / 1M**，effort 默认 `default` |
 | `minimax-m3.1-flash` | chat | 最新旗舰 Flash，强制思考；上下文 **512K / 1M** |
 | `minimax-m3` | chat | 上一代旗舰，思考可开关；上下文 450K |
 | `mcode-m4` | chat | **MiniMax Code 通道**（OAuth bearer + Anthropic Messages），M4，1M 上下文 |
@@ -290,7 +296,7 @@ curl http://127.0.0.1:8080/v1/messages \
 
 > chat 类模型的 ID **最终打的都是同一个上游 Agent**，但条目现在会真的把上游模型名发出去（消息体里的 `model` 对象，`provider_id` + `model_id`）。上游模型选择器的形状取自客户端 bundle，不再是猜的；「系统设置 → 上游 → `model` 字段模板」仍然优先，配了就按模板发。
 >
-> 清单以上游 `/minimax-cloud/api/v1/config` 为准。M3.1-Flash 转正后 M2.7 / M2.7-highspeed 已从该接口消失，内置条目同步删除；**存量安装里残留的旧条目也会在启动时清掉**（有用量记录的同样清理——审计日志仍保留每次调用所用的模型与 token，不会丢历史）。M4 于 2026-12 上线，内置条目已同步补入；存量安装在启动时自动补齐，已关掉的条目不会被重新打开。
+> 清单以上游 `/minimax-cloud/api/v1/config` 为准（该接口公开，不带令牌即可读；`code.minimax.io` 与 `agent.minimax.io` 返回同一份目录）。M3.1-Flash 转正后 M2.7 / M2.7-highspeed 已从该接口消失，内置条目同步删除；**存量安装里残留的旧条目也会在启动时清掉**（有用量记录的同样清理——审计日志仍保留每次调用所用的模型与 token，不会丢历史）。M4 与 DeepSeek-Flash 已在目录中上线，内置条目已同步补入；存量安装在启动时自动补齐，已关掉的条目不会被重新打开。
 
 ### 会话与记忆
 
@@ -312,9 +318,9 @@ curl http://127.0.0.1:8080/v1/chat/completions \
        "messages":[{"role":"user","content":"你好"}]}'
 ```
 
-- `thinking`（boolean）：`true` 开、`false` 关。`minimax-m3` 可开关；`minimax-m4` 与 `minimax-m3.1-flash` 上游强制开启，传 `false` 也仍然会思考。不传则用上游默认。
-- `reasoning_effort`（string）：上游 `thinking.effort`，`minimax-m3.1-flash` 接受 `default` / `low` / `medium` / `high` / `xhigh` / `max`；`minimax-m4` 只有 `low` / `medium` / `high` / `xhigh` / `max` 五档，默认 `max`。大小写不敏感；不在列表里的值会落回该模型的默认档（M4 落回 `max`）而不是报错。不传则不发这个字段，用上游默认。
-- `context_window`（number）：`minimax-m3.1-flash` 支持 `512000` / `1000000`，其它值**就近取整**而不是报错（1M 更费额度）；`minimax-m4` 只有 1M 一档，传任何值都发 `1000000`；`minimax-m3` 只有 400000，传别的值会落回它。不传用模型默认。
+- `thinking`（boolean）：`true` 开、`false` 关。`minimax-m3` 可开关；`minimax-m4` / `deepseek-flash` / `minimax-m3.1-flash` 上游强制开启，传 `false` 也仍然会思考。不传则用上游默认。
+- `reasoning_effort`（string）：上游 `thinking.effort`，`minimax-m3.1-flash` 与 `deepseek-flash` 接受 `default` / `low` / `medium` / `high` / `xhigh` / `max`；`minimax-m4` 只有 `low` / `medium` / `high` / `xhigh` / `max` 五档，默认 `max`。大小写不敏感；不在列表里的值会落回该模型的默认档（M4 落回 `max`，DeepSeek-Flash 落回 `default`）而不是报错。不传则不发这个字段，用上游默认。
+- `context_window`（number）：`minimax-m3.1-flash` 支持 `512000` / `1000000`，`deepseek-flash` 支持 `400000` / `1000000`，其它值**就近取整**而不是报错（1M 更费额度）；`minimax-m4` 只有 1M 一档，传任何值都发 `1000000`；`minimax-m3` 只有 400000，传别的值会落回它。不传用模型默认。
 - `/v1/messages` 用 Anthropic 自己的写法：`"thinking":{"type":"enabled"}`，映射到同一个 `variant`。
 
 ### 视频生成
@@ -583,7 +589,7 @@ frontend/
   src/features/         各功能页（含 docs 接口文档页）
   src/shared/           API 客户端、鉴权、i18n、工具
 tools/                  自检脚本（冒烟 / 契约 / 字段 / 签到 / 渲染 / 主题 / 密钥扫描）
-  browser-login-bridge.mjs  浏览器登录桥：驱动真实 Chrome 抓 _token
+  browser-login-bridge.mjs  浏览器登录桥：驱动真实 Chrome 抓 Agent / Code 网页的 _token
   theme.mjs             主题 / 文档语言适配检查
   stub_upstream.py      桩上游：答握手与消息流，落盘收到的参数块
   video_matrix.py       视频参数全矩阵（配桩使用，不消耗积分）

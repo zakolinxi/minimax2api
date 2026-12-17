@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Browser login bridge for MiniMax Agent.
+ * Browser login bridge for MiniMax Agent & MiniMax Code web.
  *
- * MiniMax Agent (agent.minimax.io / agent.minimaxi.com) has no OAuth polling
- * endpoint: the login product is a JWT that the site keeps in localStorage
- * under the `_token` key. This process starts a *headful* Chrome on a private
+ * MiniMax Agent (agent.minimax.io / agent.minimaxi.com) and MiniMax Code web
+ * (code.minimax.io / code.minimax.cn) have no polling endpoint that yields a
+ * usable JWT: the login product is a JWT that the site keeps under `_token`.
+ * Agent stores it in localStorage; Code web receives it as the `_token` cookie
+ * from the server-side /auth/callback exchange and then copies it into
+ * localStorage on boot. This process starts a *headful* Chrome on a private
  * profile, opens the target site, lets the operator log in by hand, and polls
- * `localStorage._token` over the Chrome DevTools Protocol. Once the token
- * appears it is handed back to the caller.
+ * `_token` (localStorage first, then cookie as a fallback) over the Chrome
+ * DevTools Protocol. Once the token appears it is handed back to the caller.
  *
  * The same session can also sign in by itself: when POST /login carries
  * `email` and `password`, the bridge drives the unified login page
@@ -25,6 +28,8 @@
  *   GET    /health              -> {ok:true}
  *   POST   /login               -> {sessionId, target, chromePid}  (returns immediately)
  *                                  body: {target?, proxy?, email?, password?}
+ *                                  target may be agent.minimax.io / agent.minimaxi.com
+ *                                  or code.minimax.io / code.minimax.cn
  *   GET    /login/<sessionId>   -> {status:"pending"|"ok"|"timeout"|"error", ...}
  *   DELETE /login/<sessionId>   -> {cancelled:true}
  *
@@ -61,16 +66,46 @@ const TOKEN_KEY = "_token";
 const ACCOUNT_ORIGINS = {
   "agent.minimax.io": "https://account.minimax.io",
   "agent.minimaxi.com": "https://account.minimax.cn",
+  "code.minimax.io": "https://account.minimax.io",
+  "code.minimax.cn": "https://account.minimax.cn",
 };
+const CODE_WEB_HOSTS = new Set(["code.minimax.io", "code.minimax.cn"]);
 const LOGIN_PATH = "/unified-login";
+
+/** Code web enters through its own /auth/login route, which redirects to OAuth. */
+function isCodeWebTarget(target) {
+  try {
+    return CODE_WEB_HOSTS.has(new URL(target).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function loginEntryUrl(target) {
+  return isCodeWebTarget(target) ? `${new URL(target).origin}/auth/login` : target;
+}
 const MAILBOX_DB = (process.env.BRIDGE_MAILBOX_DB || "").trim();
 const MAILBOX_SQLITE = (process.env.BRIDGE_MAILBOX_SQLITE || "sqlite3").trim();
 
-// Reads the JWT and the origin it was read from. localStorage is per-origin, so
-// the origin tells the caller which site actually produced the token.
-const TOKEN_EXPR = `(() => {
+// Reads `_token` from localStorage and falls back to the cookie of the same
+// name. Agent writes localStorage directly; Code web lands with the cookie set
+// by /auth/callback and only later mirrors it into localStorage on boot.
+const TOKEN_READ_JS = `(() => {
   let token = null;
   try { token = localStorage.getItem(${JSON.stringify(TOKEN_KEY)}); } catch (e) { token = null; }
+  if (!token) {
+    try {
+      const raw = document.cookie.split("; ").find((part) => part.startsWith(${JSON.stringify(TOKEN_KEY)} + "="));
+      if (raw) token = decodeURIComponent(raw.slice(${JSON.stringify(TOKEN_KEY)}.length + 1));
+    } catch (e) { /* cookie is not readable from script; poll will retry after boot */ }
+  }
+  return typeof token === "string" && token ? token : null;
+})()`;
+
+// Reads the JWT and the origin it was read from. localStorage/cookies are
+// per-origin, so the origin tells the caller which site actually produced it.
+const TOKEN_EXPR = `(() => {
+  const token = ${TOKEN_READ_JS};
   return {
     token: typeof token === "string" ? token : null,
     origin: (() => { try { return location.origin; } catch (e) { return ""; } })(),
@@ -474,7 +509,7 @@ const PAGE_STATE_EXPR = `(() => ({
   hasIdentifier: !!document.querySelector(${JSON.stringify(IDENTIFIER_SELECTOR)}),
   hasPassword: !!document.querySelector('input[type="password"]'),
   text: (document.body && document.body.innerText ? document.body.innerText : "").slice(0, 300),
-  token: (() => { try { return localStorage.getItem(${JSON.stringify(TOKEN_KEY)}); } catch (e) { return null; } })(),
+  token: ${TOKEN_READ_JS},
 }))()`;
 
 // React owns these inputs and ignores a plain `.value =` assignment, so the
@@ -658,7 +693,7 @@ async function emailCodeLogin(session, email) {
   // The callback URL carries the oauth code; revisiting the agent site makes
   // the SPA replay it so the token still lands.
   try {
-    await cdp.send("Page.navigate", { url: session.target });
+    await cdp.send("Page.navigate", { url: loginEntryUrl(session.target) });
   } catch {
     return "code sign-in: could not return to the agent site";
   }
@@ -746,9 +781,10 @@ async function runAutoLogin(session) {
         // The agent site is the entry point: its Sign in button hands the
         // account site the login_redirect (oauth2 authorize + callback) that
         // the token exchange needs; a bare unified-login visit never gets one.
-        await session.cdp.send("Page.navigate", { url: session.target });
+        // Code web exposes that same entry directly at /auth/login.
+        await session.cdp.send("Page.navigate", { url: loginEntryUrl(session.target) });
         await sleep(4000);
-        await evaluate(session.cdp, CLICK_SIGN_IN_EXPR);
+        if (!isCodeWebTarget(session.target)) await evaluate(session.cdp, CLICK_SIGN_IN_EXPR);
       } catch {
         /* a dead socket is handled by the wait below */
       }
@@ -900,7 +936,17 @@ async function playwrightDriveLogin(page, session) {
 
   const readToken = async () => {
     try {
-      return await page.evaluate((k) => localStorage.getItem(k), TOKEN_KEY);
+      const stored = await page.evaluate((k) => localStorage.getItem(k), TOKEN_KEY);
+      if (stored) return stored;
+    } catch {
+      /* navigation may have replaced the execution context */
+    }
+    try {
+      // Code web sets `_token` as a cookie from /auth/callback; production may
+      // mark it HttpOnly, so read it through the browser context as a fallback.
+      const cookies = await page.context().cookies();
+      const hit = cookies.find((cookie) => cookie.name === TOKEN_KEY && cookie.value);
+      return hit ? decodeURIComponent(hit.value) : null;
     } catch {
       return null;
     }
@@ -916,7 +962,7 @@ async function playwrightDriveLogin(page, session) {
   } catch {
     /* the login will fail rather than hand back a stale session */
   }
-  await page.goto(target, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await page.goto(loginEntryUrl(target), { waitUntil: "domcontentloaded", timeout: 60000 });
   try {
     await page.evaluate(() => localStorage.clear());
   } catch {
@@ -932,16 +978,18 @@ async function playwrightDriveLogin(page, session) {
   // go through the form instead of handing the caller the wrong account.
   let token = null;
 
-  const opened = await page.evaluate(() => {
-    const button = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => {
-      const text = (el.textContent || "").trim();
-      return text === "Sign in" || text === "Log in" || text === "登录";
+  if (!isCodeWebTarget(target)) {
+    const opened = await page.evaluate(() => {
+      const button = Array.from(document.querySelectorAll('button, [role="button"]')).find((el) => {
+        const text = (el.textContent || "").trim();
+        return text === "Sign in" || text === "Log in" || text === "登录";
+      });
+      if (!button) return false;
+      button.click();
+      return true;
     });
-    if (!button) return false;
-    button.click();
-    return true;
-  });
-  if (!opened) throw new Error("no sign-in button on the agent site");
+    if (!opened) throw new Error("no sign-in button on the agent site");
+  }
 
   await page.waitForSelector('input[type="email"]', { timeout: 25000 });
   await page.locator('input[type="email"]').first().fill(email);

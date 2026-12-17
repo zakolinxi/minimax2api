@@ -468,11 +468,12 @@ type State struct {
 // object's `variant` (see thinkingVariant in the gateway).
 //
 // The ids below are the ones that endpoint currently lists
-// (`MiniMax-M4`, `MiniMax-M3.1-Flash`, `MiniMax-M3`). It is authoritative in
-// both directions: when M3.1-Flash went from preview to general availability in
-// October 2026, M2.7 and M2.7-highspeed disappeared from it, and the catalogue
-// follows rather than keeping dead labels. The same rule added M4 when it
-// launched in December 2026. Installs that froze the old list are handled by
+// (`MiniMax-M4`, `DeepSeek-Flash`, `MiniMax-M3.1-Flash`, `MiniMax-M3`). It is
+// authoritative in both directions: when M3.1-Flash went from preview to
+// general availability in October 2026, M2.7 and M2.7-highspeed disappeared
+// from it, and the catalogue follows rather than keeping dead labels. The same
+// rule added M4 and DeepSeek-Flash when they appeared. Installs that froze the
+// old list are handled by
 // retiredBuiltinModels. The global model-field template can still override or
 // extend any of this; see buildMessageBody.
 //
@@ -506,6 +507,19 @@ func BuiltinModels() []*ModelConfig {
 			EffortOptions: []string{"low", "medium", "high", "xhigh", "max"},
 			DefaultEffort: "max",
 			Description:   "新一代旗舰，原生多模态（图/视频输入），上下文 1M；强制思考，默认 max 档；仅限 M Plan 订阅账号",
+		},
+		{
+			// DeepSeek-Flash-1214 is the non-MiniMax chat model the selector
+			// lists beside M4. One catalogue line, same as M4's: 400K default
+			// with an optional 1M window, forced thinking, and the effort ladder
+			// from `default` through `max` (upstream default is `default`).
+			ID: "deepseek-flash", Name: "DeepSeek Flash", Upstream: "chat",
+			UpstreamModel: "DeepSeek-Flash", Type: ModelTypeChat,
+			Enabled: true, Builtin: true,
+			ContextLimit: 400000, ContextWindows: []int{400000, 1000000}, ThinkingMode: "forced_on",
+			EffortOptions: []string{"default", "low", "medium", "high", "xhigh", "max"},
+			DefaultEffort: "default",
+			Description:   "DeepSeek-Flash-1214，强制思考；上下文 400K，可切 1M（更费额度）",
 		},
 		{
 			ID: "minimax-m3.1-flash", Name: "MiniMax M3.1 Flash", Upstream: "chat",

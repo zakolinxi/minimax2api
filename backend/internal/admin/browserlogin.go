@@ -24,16 +24,56 @@ const (
 	browserLoginStatusTimeout = 10 * time.Second
 )
 
-// browserLoginTargets maps the console's region selector onto the site the
-// browser should open. The two deployments share nothing but the product, so
-// the target has to match the region the operator picked.
-var browserLoginTargets = map[string]string{
-	store.RegionCN:     "https://agent.minimaxi.com",
-	store.RegionGlobal: "https://agent.minimax.io",
+// Browser login sites. Agent is the MiniMax Agent web app; Code is the
+// code.minimax.io web app. Both sign in through the same account OAuth client
+// (agent-minimax) and produce the same web JWT, so the resulting account is an
+// ordinary "token" account either way — only the page the browser opens (and
+// the login entry route) differs.
+const (
+	browserSiteAgent = "agent"
+	browserSiteCode  = "code"
+)
+
+// browserLoginTargets maps the console's site + region selectors onto the site
+// the browser should open. The two deployments share nothing but the product,
+// so the target has to match the region the operator picked.
+var browserLoginTargets = map[string]map[string]string{
+	browserSiteAgent: {
+		store.RegionCN:     "https://agent.minimaxi.com",
+		store.RegionGlobal: "https://agent.minimax.io",
+	},
+	browserSiteCode: {
+		store.RegionCN:     "https://code.minimax.cn",
+		store.RegionGlobal: "https://code.minimax.io",
+	},
+}
+
+// normalizeBrowserSite resolves the optional site selector. An absent value
+// keeps the historical Agent target so existing clients do not change.
+func normalizeBrowserSite(site string) string {
+	switch strings.ToLower(strings.TrimSpace(site)) {
+	case "", browserSiteAgent:
+		return browserSiteAgent
+	case browserSiteCode:
+		return browserSiteCode
+	default:
+		return ""
+	}
+}
+
+// browserLoginTarget returns the origin to open for one site and region.
+func browserLoginTarget(site, region string) (string, bool) {
+	targets, ok := browserLoginTargets[site]
+	if !ok {
+		return "", false
+	}
+	target, ok := targets[region]
+	return target, ok
 }
 
 type browserLoginStartRequest struct {
 	Region string `json:"region"`
+	Site   string `json:"site"`
 	Proxy  string `json:"proxy"`
 }
 
@@ -74,7 +114,16 @@ func (a *API) startBrowserLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		region = store.RegionGlobal
 	}
-	target := browserLoginTargets[region]
+	site := normalizeBrowserSite(request.Site)
+	if site == "" {
+		writeError(w, http.StatusBadRequest, "站点只能是 agent（Agent 网页）或 code（Code 网页）")
+		return
+	}
+	target, ok := browserLoginTarget(site, region)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "未知的登录站点")
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), browserLoginStartTimeout)
 	defer cancel()
@@ -100,7 +149,7 @@ func (a *API) startBrowserLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessionId": session.SessionID, "target": session.Target, "region": region,
-		"proxy": proxy,
+		"site": site, "proxy": proxy,
 	})
 }
 
